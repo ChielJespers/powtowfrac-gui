@@ -1,5 +1,7 @@
 # Build artifacts
 powtowfrac-gui
+decval_test
+engine_test
 *.o
 build/
 
