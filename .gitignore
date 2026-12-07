@@ -1,4 +1,11 @@
-*.so
-*.png
-*.pyc
-*.txt
+# Build artifacts
+powtowfrac-gui
+*.o
+build/
+
+# Runtime state (legacy explorer used the same file)
+session.txt
+imgui.ini
+
+# macOS
+.DS_Store
