@@ -16,6 +16,7 @@
 #include <backends/imgui_impl_opengl3.h>
 #include <GLFW/glfw3.h> // pulls in the platform GL header (OpenGL/gl.h on Apple)
 
+#include "decval.h"
 #include "engine.h"
 
 #include <algorithm>
@@ -35,15 +36,20 @@
 namespace {
 
 // ------------------------------------------------------------------ defaults
-// Same starting view as the original CUDA main.cu.
-constexpr double kDefRe      = -0.0805335270615;
-constexpr double kDefIm      =  0.000000426876074501;
-constexpr double kDefEps     =  1.25107482035e-06;
+// Same starting view as the original CUDA main.cu. Kept as exact decimal
+// strings: view state is DecVal end to end (DEEP_INTEGRATION.md decision
+// #1), so nothing round-trips through a double before reaching the engine.
+constexpr const char* kDefReStr  = "-0.0805335270615";
+constexpr const char* kDefImStr  = "0.000000426876074501";
+constexpr const char* kDefEpsStr = "1.25107482035e-06";
 constexpr int    kDefMaxIter =  10000;
 constexpr int    kDefWidth   =  800;
 
-constexpr double kEpsMin = 1e-14;   // below this, double-float loses pixels
-constexpr double kEpsMax = 1e3;
+// Epsilon bounds the UI allows, as exact decimals. kEpsMinStr is the
+// double-float resolution wall; Precision::Deep (phase 2) extends the floor
+// to ~1e-38 via epsilonFloor().
+constexpr const char* kEpsMinStr = "1e-14";
+constexpr const char* kEpsMaxStr = "1e3";
 constexpr double kPreviewIdleSeconds = 0.30; // interaction quiet period
 constexpr int    kPreviewWidth = 400;        // reduced width while interacting
 
@@ -57,9 +63,11 @@ enum DisplayMode {
 };
 
 struct View {
-    double re = kDefRe;
-    double im = kDefIm;
-    double epsilon = kDefEps;
+    // Exact decimal view state; doubles are derived on demand (toDouble) for
+    // display, screen picking and the not-yet-deep engine path.
+    DecVal re = DecVal::fromString(kDefReStr);
+    DecVal im = DecVal::fromString(kDefImStr);
+    DecVal epsilon = DecVal::fromString(kDefEpsStr);
     int maxIter = kDefMaxIter;
     int width = kDefWidth;
     ptf::Precision precision = ptf::Precision::Auto;
@@ -99,12 +107,14 @@ void requestQuit(int) { g_quitRequested.store(true); }
 const char* kSessionFile = "session.txt";
 
 void saveSession() {
-    char buf[64];
     std::FILE* f = std::fopen(kSessionFile, "w");
     if (!f) return;
-    std::snprintf(buf, sizeof(buf), "%.17g", g_view.re);        std::fputs(buf, f); std::fputs("\n", f);
-    std::snprintf(buf, sizeof(buf), "%.17g", g_view.im);        std::fputs(buf, f); std::fputs("\n", f);
-    std::snprintf(buf, sizeof(buf), "%.17g", g_view.epsilon);   std::fputs(buf, f); std::fputs("\n", f);
+    // Exact decimal strings (DEEP_INTEGRATION.md phase 3): the session keeps
+    // every digit the view has, no %.17g rounding. Legacy files with plain
+    // doubles still load (tryParse handles them).
+    std::fputs(g_view.re.toString().c_str(), f);      std::fputs("\n", f);
+    std::fputs(g_view.im.toString().c_str(), f);      std::fputs("\n", f);
+    std::fputs(g_view.epsilon.toString().c_str(), f); std::fputs("\n", f);
     std::fprintf(f, "%d\n%d\n", g_view.width, g_view.maxIter);
     std::fclose(f);
 }
@@ -112,15 +122,13 @@ void saveSession() {
 void loadSession() {
     std::FILE* f = std::fopen(kSessionFile, "r");
     if (!f) return;
-    char line[128];
-    double vals[3];
+    char line[256]; // deep values: "0." + up to ~40 zeros + 80 digits + sign
+    DecVal vals[3];
     int ints[2];
     int n = 0;
     while (n < 5 && std::fgets(line, sizeof(line), f)) {
         if (n < 3) {
-            char* end = nullptr;
-            double v = std::strtod(line, &end);
-            if (end && end != line) vals[n++] = v;
+            if (DecVal::tryParse(line, &vals[n])) ++n;
         } else {
             char* end = nullptr;
             long v = std::strtol(line, &end, 10);
@@ -141,31 +149,29 @@ void loadSession() {
 // resynced from the value.
 void markInteraction(); // defined below, after the interaction helpers
 
-struct DoubleField {
-    char buf[64] = {0};
+// Exact-decimal field: commits only fully-parsable content (tryParse), and
+// resyncs by canonical string equality so deep values compare digit-exact
+// (a double comparison would falsely resync 80-digit centers).
+struct DecField {
+    char buf[192] = {0}; // "0." + ~40 zeros + 80 digits + sign + slack
 
-    void draw(const char* label, double* v) {
+    void draw(const char* label, DecVal* v) {
         if (buf[0] == '\0') {
-            std::snprintf(buf, sizeof(buf), "%.17g", *v);
+            std::snprintf(buf, sizeof(buf), "%s", v->toString().c_str());
         }
         const bool edited = ImGui::InputText(label, buf, sizeof(buf));
         const bool active = ImGui::IsItemActive();
         if (edited) {
-            char* end = nullptr;
-            const double parsed = std::strtod(buf, &end);
-            if (end && end != buf &&
-                (*end == '\0' || std::isspace(static_cast<unsigned char>(*end)))) {
+            DecVal parsed;
+            if (DecVal::tryParse(buf, &parsed)) {
                 *v = parsed;
                 markInteraction();
             }
         }
         if (!active) {
-            char* end = nullptr;
-            const double parsed = std::strtod(buf, &end);
-            const bool ok = end && end != buf &&
-                            (*end == '\0' || std::isspace(static_cast<unsigned char>(*end)));
-            if (!ok || parsed != *v) {
-                std::snprintf(buf, sizeof(buf), "%.17g", *v);
+            DecVal parsed;
+            if (!DecVal::tryParse(buf, &parsed) || parsed != *v) {
+                std::snprintf(buf, sizeof(buf), "%s", v->toString().c_str());
             }
         }
     }
@@ -202,7 +208,7 @@ struct IntField {
     }
 };
 
-DoubleField g_reField, g_imField, g_epsField;
+DecField    g_reField, g_imField, g_epsField;
 IntField    g_widthField, g_iterField;
 
 // ------------------------------------------------------------------ helpers
@@ -214,8 +220,22 @@ void markInteraction() {
     g_dirty = true;
 }
 
+// Smallest epsilon the current precision can resolve (decision #3: the wall
+// is a hard stop for Auto/DF/Fast, with a hint; phase 2 extends the floor
+// to ~1e-38 for Precision::Deep).
+DecVal epsilonFloor() {
+    if (g_view.precision == ptf::Precision::Deep)
+        return DecVal::fromString("1e-38");
+    return DecVal::fromString(kEpsMinStr);
+}
+
 // Screen position -> complex coordinate under the last drawn image.
-bool screenToComplex(double sx, double sy, double& re, double& im) {
+// Screen coordinates are doubles (u, v in [0,1]; sub-pixel precision is all
+// picking needs), but the complex assembly stays exact-decimal: at deep eps
+// a double center mirror carries ~1e-17 absolute error, which is astronomic
+// next to eps ~1e-38. The u/v factors enter via %.17g; their rounding is
+// ~1e-17 *relative* to eps and harmless.
+bool screenToComplex(double sx, double sy, DecVal& re, DecVal& im) {
     if (!g_imageValid || g_imageRect.z <= g_imageRect.x || g_imageRect.w <= g_imageRect.y)
         return false;
     const double u = (sx - g_imageRect.x) / (g_imageRect.z - g_imageRect.x);
@@ -223,24 +243,32 @@ bool screenToComplex(double sx, double sy, double& re, double& im) {
     if (u < 0 || u > 1 || v < 0 || v > 1) return false;
     // Matches the kernels: re = reStart + (x/W)(reEnd-reStart),
     //                       im = imEnd   - (y/H)(imEnd-imStart).
-    re = (g_view.re - g_view.epsilon) + u * 2.0 * g_view.epsilon;
-    im = (g_view.im + g_view.epsilon) - v * 2.0 * g_view.epsilon;
+    const DecVal eps = g_view.epsilon;
+    re = g_view.re.sub(eps).add(DecVal::fromDouble(u * 2.0).mul(eps));
+    im = g_view.im.add(eps).sub(DecVal::fromDouble(v * 2.0).mul(eps));
     return true;
 }
 
-void zoomAt(double factor, double cx, double cy) {
-    // Keep the complex point (cx, cy) fixed while scaling epsilon.
-    const double newEps = g_view.epsilon * factor;
-    if (newEps < kEpsMin || newEps > kEpsMax) return;
-    g_view.re = cx + (g_view.re - cx) * factor;
-    g_view.im = cy + (g_view.im - cy) * factor;
+void zoomAt(double factor, const DecVal& cx, const DecVal& cy) {
+    // Keep the complex point (cx, cy) fixed while scaling epsilon. All view
+    // state stays exact-decimal; the factor enters through the %.17g image
+    // of its double (zoom factors are display-scale quantities — rounding
+    // there is accepted, decision #1).
+    const DecVal f = DecVal::fromDouble(factor);
+    const DecVal newEps = g_view.epsilon.mul(f);
+    if (newEps < epsilonFloor() || newEps > DecVal::fromString(kEpsMaxStr)) return;
+    g_view.re = cx.add(g_view.re.sub(cx).mul(f));
+    g_view.im = cy.add(g_view.im.sub(cy).mul(f));
     g_view.epsilon = newEps;
     markInteraction();
 }
 
-void pan(double dre, double dim) {
-    g_view.re += dre;
-    g_view.im += dim;
+// Pan by fractions of the current epsilon (quarter-epsilon steps).
+void pan(double fracRe, double fracIm) {
+    if (fracRe != 0.0)
+        g_view.re = g_view.re.add(DecVal::fromDouble(fracRe).mul(g_view.epsilon));
+    if (fracIm != 0.0)
+        g_view.im = g_view.im.add(DecVal::fromDouble(fracIm).mul(g_view.epsilon));
     markInteraction();
 }
 
@@ -418,9 +446,16 @@ void scheduleRender() {
     }
 
     ptf::RenderParams p;
-    p.re = g_view.re;
-    p.im = g_view.im;
-    p.epsilon = g_view.epsilon;
+    if (g_view.precision == ptf::Precision::Deep) {
+        // Exact decimal strings — the CLI parses these into 256-bit fixed
+        // point; the doubles below are ignored in deep mode.
+        p.centerReStr = g_view.re.toString();
+        p.centerImStr = g_view.im.toString();
+        p.epsilonStr = g_view.epsilon.toString();
+    }
+    p.re = g_view.re.toDouble();
+    p.im = g_view.im.toDouble();
+    p.epsilon = g_view.epsilon.toDouble();
     p.maxIter = g_view.maxIter;
     p.precision = g_view.precision;
     const bool interacting =
@@ -489,19 +524,19 @@ void handleInteraction() {
                          g_imageRect.x, g_imageRect.y, g_imageRect.z, g_imageRect.w);
         const float w = std::clamp(io.MouseWheel, -4.0f, 4.0f);
         const double factor = std::pow(1.05, static_cast<double>(-w));
-        double cx, cy;
+        DecVal cx, cy;
         if (screenToComplex(io.MousePos.x, io.MousePos.y, cx, cy))
             zoomAt(factor, cx, cy);
     }
 
     // Left click: legacy behaviour — zoom x0.7 onto the clicked point.
     if (ImGui::IsMouseClicked(0)) {
-        double cx, cy;
+        DecVal cx, cy;
         if (screenToComplex(io.MousePos.x, io.MousePos.y, cx, cy)) {
             g_view.re = cx;
             g_view.im = cy;
-            const double newEps = g_view.epsilon * 0.7;
-            if (newEps >= kEpsMin) g_view.epsilon = newEps;
+            const DecVal newEps = g_view.epsilon.mul(DecVal::fromString("0.7"));
+            if (newEps >= epsilonFloor()) g_view.epsilon = newEps;
             markInteraction();
         }
     }
@@ -547,13 +582,13 @@ void drawControls() {
     const float btn = 34.0f * g_uiScale;
     const float padW = btn * 3 + 8.0f * g_uiScale;
     ImGui::SetCursorPosX((w - padW) * 0.5f);
-    if (ImGui::Button("Up", ImVec2(btn, btn)))  pan(0, +0.25 * g_view.epsilon);
+    if (ImGui::Button("Up", ImVec2(btn, btn)))  pan(0, +0.25);
     ImGui::SetCursorPosX((w - padW) * 0.5f);
-    if (ImGui::Button("Left", ImVec2(btn, btn))) pan(-0.25 * g_view.epsilon, 0);
+    if (ImGui::Button("Left", ImVec2(btn, btn))) pan(-0.25, 0);
     ImGui::SameLine();
-    if (ImGui::Button("Down", ImVec2(btn, btn)))  pan(0, -0.25 * g_view.epsilon);
+    if (ImGui::Button("Down", ImVec2(btn, btn)))  pan(0, -0.25);
     ImGui::SameLine();
-    if (ImGui::Button("Right", ImVec2(btn, btn))) pan(+0.25 * g_view.epsilon, 0);
+    if (ImGui::Button("Right", ImVec2(btn, btn))) pan(+0.25, 0);
 
     ImGui::Separator();
     g_reField.draw("Real", &g_view.re);
@@ -563,7 +598,8 @@ void drawControls() {
     g_widthField.draw("Sharpness (width)", &g_view.width, 32, 4096);
 
     ImGui::Separator();
-    const char* precNames[] = {"Auto", "Double-float (faithful)", "Fast (float32)"};
+    const char* precNames[] = {"Auto", "Double-float (faithful)",
+                               "Fast (float32)", "Deep (256-bit fixed point)"};
     int precIdx = static_cast<int>(g_view.precision);
     if (ImGui::Combo("Precision", &precIdx, precNames, IM_ARRAYSIZE(precNames))) {
         g_view.precision = static_cast<ptf::Precision>(precIdx);
@@ -601,9 +637,29 @@ void drawControls() {
             ImGui::TextDisabled("(preview %dpx — settle to get %dpx)",
                                 g_lastRenderWidth, g_view.width);
     }
-    if (g_view.epsilon < kEpsMin * 1.5)
-        ImGui::TextWrapped("At this depth the double-float kernels run out of "
-                           "resolution; zoom-out to keep exploring.");
+    // Engine notice (e.g. the CLI's DF-fallback note when --deep's reference
+    // orbit is unusable): persistent, independent of the running/error/info
+    // state above.
+    if (g_engine && !g_engine->notice().empty())
+        ImGui::TextWrapped("%s", g_engine->notice().c_str());
+    // Effective zoom depth, so the user knows when the DF wall is behind.
+    {
+        const double epsD = g_view.epsilon.toDouble();
+        if (epsD > 0 && epsD < 1e-3)
+            ImGui::TextDisabled("zoom depth ~10^%.0f", -std::log10(epsD));
+    }
+    // Decision #3: the wall is a hard stop, with a hint — never an implicit
+    // kernel switch. Show it once within a decade of the active floor.
+    const DecVal floor = epsilonFloor();
+    if (g_view.epsilon < floor.mul(DecVal::fromString("10"))) {
+        if (g_view.precision == ptf::Precision::Deep)
+            ImGui::TextWrapped("At the 256-bit fixed-point floor "
+                               "(eps ~1e-38); zoom out to keep exploring.");
+        else
+            ImGui::TextWrapped("Approaching the double-float resolution wall "
+                               "(eps ~1e-14): switch Precision to Deep to go "
+                               "deeper, or zoom out.");
+    }
 
     ImGui::End();
 }
