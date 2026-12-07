@@ -69,6 +69,18 @@ all: powtowfrac-gui
 powtowfrac-gui: $(OBJS)
 	$(CXX) $(CXXFLAGS) -o $@ $(OBJS) $(FRAMEWORKS)
 
+# Standalone DecVal unit tests (src/decval_test.cpp); no GUI deps.
+decval_test: src/decval_test.cpp src/decval.h
+	$(CXX) $(CXXFLAGS) -Isrc -o $@ src/decval_test.cpp
+
+# Headless engine-backend check against the CLI it drives (src/engine_test.cpp).
+engine_test: src/engine_test.cpp src/engine_metal.o src/engine.h
+	$(CXX) $(CXXFLAGS) -Isrc -o $@ src/engine_test.cpp src/engine_metal.o
+
+test: decval_test engine_test
+	./decval_test
+	./engine_test
+
 %.o: %.cpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ $<
 
@@ -79,6 +91,6 @@ powtowfrac-gui: $(OBJS)
 	$(CC) $(CFLAGS) -I$(GLFW_DIR)/include -c -o $@ $<
 
 clean:
-	rm -f powtowfrac-gui $(OBJS)
+	rm -f powtowfrac-gui decval_test engine_test $(OBJS)
 
 .PHONY: all clean

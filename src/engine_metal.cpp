@@ -3,7 +3,13 @@
 //
 // Protocol: we invoke
 //   powertower-metal single --center RE IM --epsilon E --sharpness W
-//                      --max-iter M --raw TMPFILE [--df|--fast]
+//                      --max-iter M --raw TMPFILE [--df|--fast|--deep]
+// For --deep the --center/--epsilon arguments are exact decimal strings
+// (params.centerReStr/centerImStr/epsilonStr), never %.17g images — the CLI
+// parses them into 256-bit fixed point without a Double round-trip. Deep
+// mode forces a square frame; if the reference orbit is unusable the CLI
+// falls back to the DF kernel and prints a "deep perturbation: ..." note,
+// which we capture via notice().
 // The engine writes a raw PTFR frame (magic "PTFR", uint32 width, height,
 // format, then width*height*4 RGBA bytes, row 0 = top) to TMPFILE and prints
 // progress lines to stdout/stderr, which we drain for the status display.
@@ -125,6 +131,7 @@ public:
 
         params_ = params;
         progress_.clear();
+        notice_.clear();
         lastLine_.clear();
         lineBuf_.clear();
         started_ = std::chrono::steady_clock::now();
@@ -137,15 +144,20 @@ public:
                     ("ptf-gui-" + std::to_string(::getpid()) + "-" +
                      std::to_string(jobCounter_++) + ".ptfr")).string();
 
-        // Build the command line.
+        // Build the command line. Deep mode passes the exact decimal strings
+        // straight through (decision #1: no %.17g anywhere in its path).
+        const bool deep = params.precision == Precision::Deep;
         std::vector<std::string> args;
         args.push_back(binary_);
         args.push_back("single");
         args.push_back("--center");
-        args.push_back(fmtDouble(params.re));
-        args.push_back(fmtDouble(params.im));
+        args.push_back(deep && !params.centerReStr.empty()
+                           ? params.centerReStr : fmtDouble(params.re));
+        args.push_back(deep && !params.centerImStr.empty()
+                           ? params.centerImStr : fmtDouble(params.im));
         args.push_back("--epsilon");
-        args.push_back(fmtDouble(params.epsilon));
+        args.push_back(deep && !params.epsilonStr.empty()
+                           ? params.epsilonStr : fmtDouble(params.epsilon));
         args.push_back("--sharpness");
         args.push_back(std::to_string(params.width));
         args.push_back("--max-iter");
@@ -155,6 +167,7 @@ public:
         switch (params.precision) {
         case Precision::DoubleFloat: args.push_back("--df");   break;
         case Precision::Fast:        args.push_back("--fast"); break;
+        case Precision::Deep:        args.push_back("--deep"); break;
         case Precision::Auto:        break;
         }
 
@@ -258,6 +271,8 @@ public:
 
     std::string progress() const override { return progress_; }
 
+    std::string notice() const override { return notice_; }
+
     double elapsedMs() const override {
         if (status_ == RenderStatus::Running)
             return std::chrono::duration<double, std::milli>(
@@ -293,7 +308,7 @@ private:
             for (ssize_t i = 0; i < n; i++) {
                 if (buf[i] == '\n') {
                     if (!lineBuf_.empty()) {
-                        lastLine_ = lineBuf_;
+                        noteLine(lineBuf_);
                         progress_ = lineBuf_;
                         lineBuf_.clear();
                     }
@@ -306,6 +321,14 @@ private:
         if (!lineBuf_.empty()) progress_ = lineBuf_;
     }
 
+    // Record a complete output line; capture the CLI's DF-fallback notice
+    // ("deep perturbation: ...") as a persistent notice for the status area.
+    void noteLine(const std::string& line) {
+        lastLine_ = line;
+        if (line.rfind("deep perturbation:", 0) == 0 && notice_.empty())
+            notice_ = line;
+    }
+
     void finishPipe() {
         if (pipeFd_ >= 0) {
             char buf[4096];
@@ -313,13 +336,13 @@ private:
             while ((n = ::read(pipeFd_, buf, sizeof(buf))) > 0) {
                 for (ssize_t i = 0; i < n; i++) {
                     if (buf[i] == '\n') {
-                        if (!lineBuf_.empty()) { lastLine_ = lineBuf_; lineBuf_.clear(); }
+                        if (!lineBuf_.empty()) { noteLine(lineBuf_); lineBuf_.clear(); }
                     } else {
                         lineBuf_.push_back(buf[i]);
                     }
                 }
             }
-            if (!lineBuf_.empty()) { lastLine_ = lineBuf_; lineBuf_.clear(); }
+            if (!lineBuf_.empty()) { noteLine(lineBuf_); lineBuf_.clear(); }
             ::close(pipeFd_);
             pipeFd_ = -1;
         }
@@ -331,7 +354,7 @@ private:
     pid_t pid_ = -1;
     int pipeFd_ = -1;
     std::string rawPath_;
-    std::string lineBuf_, lastLine_, progress_;
+    std::string lineBuf_, lastLine_, progress_, notice_;
     RenderParams params_;
     RenderResult result_;
     RenderStatus status_ = RenderStatus::Cancelled;

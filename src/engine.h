@@ -14,17 +14,25 @@
 
 namespace ptf {
 
-// Kernel precision selection, mirroring powertower-metal's --df / --fast flags.
+// Kernel precision selection, mirroring powertower-metal's flags.
 enum class Precision {
     Auto,        // host picks float32 or double-float based on the domain
     DoubleFloat, // always the faithful double-float kernels (deep zooms)
     Fast,        // always plain float32 kernels
+    Deep,        // 256-bit fixed-point reference orbit (--deep); consumes
+                 // the exact decimal strings below, forces a square frame
 };
 
 struct RenderParams {
     double re       = -0.0805335270615;          // domain centre, real part
     double im       =  0.000000426876074501;     // domain centre, imaginary part
     double epsilon  =  1.25107482035e-06;        // domain half-size (square domain)
+    // Exact decimal strings for Precision::Deep: the CLI's --deep parses
+    // these directly, with no Double round-trip (that is the whole point of
+    // deep mode). Empty falls back to the %.17g image of the doubles above.
+    std::string centerReStr;
+    std::string centerImStr;
+    std::string epsilonStr;
     int    width    =  800;                      // image width in pixels ("sharpness")
     int    maxIter  =  10000;                    // iteration cap
     Precision precision = Precision::Auto;
@@ -72,6 +80,11 @@ public:
 
     // Latest progress line emitted by the engine, if any (e.g. "  ... 42%").
     virtual std::string progress() const = 0;
+
+    // Persistent one-line notice from the engine, if any — e.g. the CLI's
+    // "deep perturbation: ..." note when --deep falls back to the DF kernel.
+    // Empty when there is nothing to report.
+    virtual std::string notice() const { return std::string(); }
 
     // Milliseconds elapsed since start() of the current/last job.
     virtual double elapsedMs() const = 0;
