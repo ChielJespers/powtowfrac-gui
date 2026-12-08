@@ -247,6 +247,10 @@ PAGE = """<!doctype html>
  <label>precision</label><select id="prec">
    <option value="auto">Auto</option><option value="df">DF</option>
    <option value="fast">Fast</option><option value="deep">Deep</option></select>
+ <label>display</label><select id="disp">
+   <option value="color">Color (engine palette)</option>
+   <option value="bw">Black &amp; white (legacy binary)</option>
+   <option value="grey">Greyscale (video look)</option></select>
  <div><button id="render">Render</button><button id="cancel">Cancel</button></div>
  <div id="status">idle</div>
  <div id="barwrap"><div id="bar"></div></div>
@@ -278,8 +282,57 @@ async function post(url, obj){
 function showFrame(){
   const img = new Image();
   img.onload = () => { lastW = img.width; lastH = img.height;
-    cv.width = img.width; cv.height = img.height; ctx.drawImage(img, 0, 0); };
+    const oc = document.createElement('canvas');
+    oc.width = img.width; oc.height = img.height;
+    const octx = oc.getContext('2d', {willReadFrequently: true});
+    octx.drawImage(img, 0, 0);
+    rawFrame = octx.getImageData(0, 0, img.width, img.height); // engine colors
+    cv.width = img.width; cv.height = img.height;
+    drawFrame(); };
   img.src = '/frame?jid=' + jid + '&t=' + Date.now();
+}
+// Display modes — client-side ports of the ImGui GUI's applyAndUpload()
+// (powtowfrac-gui src/main.cpp), applied to the cached raw frame, so
+// switching modes never re-renders the fractal.
+let rawFrame = null;
+function hsvToRgb(h, s, v){          // exact port of the engine's palette
+  if (s === 0) return [v, v, v];
+  const region = Math.floor(h / 43), rem = (h - region * 43) * 6;
+  const p = (v * (255 - s)) >> 8,
+        q = (v * (255 - ((s * rem) >> 8))) >> 8,
+        t = (v * (255 - ((s * (255 - rem)) >> 8))) >> 8;
+  return [[v,t,p],[q,v,p],[p,v,t],[p,q,v],[t,p,v],[v,p,q]][region];
+}
+const SHADE = new Map();             // packed rgb -> escape shade (0..254)
+for (let i = 0; i < 255; i++) {
+  const [r, g, b] = hsvToRgb(i, 255, 255);
+  SHADE.set((r << 16) | (g << 8) | b, i);
+}
+function drawFrame(){
+  if (!rawFrame) return;
+  const mode = $('disp').value;
+  const out = new ImageData(new Uint8ClampedArray(rawFrame.data),
+                            rawFrame.width, rawFrame.height);
+  if (mode !== 'color') {
+    const d = out.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i], g = d[i+1], b = d[i+2];
+      const key = (r << 16) | (g << 8) | b;
+      let v;
+      if (mode === 'bw') {
+        // Legacy explorer semantics: bounded (exact black in the color
+        // frame) becomes WHITE, escaped becomes BLACK.
+        v = (key === 0) ? 255 : 0;
+      } else {                      // 'grey'
+        // Video look: grey = 255 - escape shade; bounded stays black.
+        if (key === 0) v = 0;
+        else if (SHADE.has(key)) v = 255 - SHADE.get(key);
+        else v = Math.round(255.5 - (0.299*r + 0.587*g + 0.114*b));
+      }
+      d[i] = d[i+1] = d[i+2] = v;
+    }
+  }
+  ctx.putImageData(out, 0, 0);
 }
 async function poll(){
   clearTimeout(pollT);
@@ -340,6 +393,7 @@ cv.addEventListener('pointerup', async e => {
 });
 $('render').onclick = render;
 $('cancel').onclick = async () => { await post('/cancel', {}); status('cancelled'); };
+$('disp').onchange = drawFrame;   // display-only: no re-render
 render();   // show the default view on load
 </script></body></html>
 """
