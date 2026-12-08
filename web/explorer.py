@@ -227,6 +227,13 @@ PAGE = """<!doctype html>
  #status{margin-top:12px;padding:8px;background:#0d0d12;border:1px solid #2a2a35;
         border-radius:5px;min-height:3.2em;white-space:pre-wrap;
         font:12px ui-monospace,monospace;color:#8fd18f}
+ #barwrap{margin-top:8px;height:10px;background:#0d0d12;border:1px solid #2a2a35;
+        border-radius:5px;overflow:hidden}
+ #bar{height:100%;width:0;background:#3a5091;transition:width .4s}
+ #bar.busy{width:100%!important;
+        background:linear-gradient(90deg,#1c2440,#3a5091,#1c2440);
+        background-size:200% 100%;animation:sweep 1.2s linear infinite}
+ @keyframes sweep{from{background-position:100% 0}to{background-position:-100% 0}}
  #hint{margin-top:10px;color:#66667a;font-size:11px}
 </style></head><body>
 <canvas id="cv"></canvas>
@@ -242,9 +249,11 @@ PAGE = """<!doctype html>
    <option value="fast">Fast</option><option value="deep">Deep</option></select>
  <div><button id="render">Render</button><button id="cancel">Cancel</button></div>
  <div id="status">idle</div>
+ <div id="barwrap"><div id="bar"></div></div>
  <div id="hint">click: zoom in &middot; shift-click: zoom out &middot;
  wheel: zoom at cursor &middot; drag: pan.<br>
- Deep renders are exact but slow; progress shows when the frame is large.</div>
+ Deep renders are exact but slow; the bar shows chunk progress
+ (indeterminate until the first chunk lands).</div>
 </div>
 <script>
 const $ = id => document.getElementById(id);
@@ -255,6 +264,11 @@ function params(){ return {re: $('re').value.trim(), im: $('im').value.trim(),
   eps: $('eps').value.trim(), maxIter: parseInt($('mi').value, 10),
   width: parseInt($('wi').value, 10), precision: $('prec').value}; }
 function status(t){ $('status').textContent = t; }
+function setBar(p){               // null = indeterminate (running, no chunk yet)
+  const b = $('bar');
+  b.classList.toggle('busy', p == null);
+  if (p != null) b.style.width = p + '%';
+}
 async function post(url, obj){
   const r = await fetch(url, {method: 'POST',
     headers: {'Content-Type': 'application/json'}, body: JSON.stringify(obj)});
@@ -277,6 +291,7 @@ async function poll(){
     if (j.notice) t += '\\n' + j.notice;
     if (j.error) t += '\\n' + j.error;
     status(t);
+    setBar(j.state === 'done' ? 100 : (j.state === 'running' ? j.progress : null));
     if (j.state === 'done') showFrame();
     else if (j.state === 'running') poll();
   }, 400);
@@ -286,7 +301,7 @@ async function render(){
   const r = await post('/render', p);
   if (r.code === 409) { status('render already running'); return; }
   if (r.code !== 202 || !r.json) { status('render rejected'); return; }
-  jid = r.json.jid; poll();
+  jid = r.json.jid; setBar(null); poll();
 }
 function scheduleRender(){ clearTimeout(debT); debT = setTimeout(render, 350); }
 async function applyView(v){ $('re').value = v.re; $('im').value = v.im;
