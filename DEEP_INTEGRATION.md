@@ -164,6 +164,9 @@ Renderer side (done, for reference): power-tower-fractal `metal/main.swift` +
 
 ### Phase 5 — Polish (optional)
 
+- [ ] Remote GUI access: see `REMOTE_GUI.md` — Screen Sharing/VNC adopted
+    2026-12-08 for demo use; web-explorer-over-SSH-tunnel is the designated
+    permanent solution; X11 port rejected (feasibility analysis in the doc).
 - [ ] Preset deep targets (the Maths-Town-style exact centers) as strings.
 - [ ] Keyboard/scroll zoom cadence tuned for depth (factor 0.7 per step
     reaches 1e-38 in ~86 steps — consider a "dive" multiplier in Deep mode).
