@@ -145,6 +145,40 @@ int main() {
         }
     }
 
+    // ---- Deep mode: long plain decimals (the GUI's real output) ------------
+    // DecVal::toString() emits up to 80 significant digits in plain decimal
+    // form; the CLI crashed on epsilons with >51 fractional digits (high zero
+    // words in divRound's quotient overran the limb packing). Guard the path.
+    {
+        ptf::RenderParams p;
+        p.precision = ptf::Precision::Deep;
+        p.centerReStr =
+            "-0.080533887262405541018157838148884170156306847689320380718483516684063000279962709";
+        p.centerImStr =
+            "0.0000012226019270590368849428695489852433930827906390983345618494601608384290628763533";
+        p.epsilonStr =
+            "0.00000000000013066455588360342916867959630026931230689131906087373921837291947859344327602907";
+        p.width = 64;
+        p.maxIter = 300;
+
+        ptf::RenderResult res;
+        std::string err;
+        const bool ok = runJob(engine, p, res, err);
+        check(ok, "long-decimal deep job completes", err);
+        if (ok) {
+            std::vector<unsigned char> px;
+            int w = 0, h = 0;
+            std::string cerr;
+            const bool cliOk = runCli(
+                bin, "--center " + p.centerReStr + " " + p.centerImStr +
+                         " --epsilon " + p.epsilonStr + " --deep",
+                px, w, h, cerr);
+            check(cliOk, "long-decimal CLI baseline", cerr);
+            if (cliOk)
+                check(px == res.rgba, "long-decimal engine == CLI byte-for-byte");
+        }
+    }
+
     // ---- Auto mode: double mirrors, unchanged legacy path ------------------
     {
         ptf::RenderParams p;

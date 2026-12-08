@@ -118,6 +118,16 @@ Renderer side (done, for reference): power-tower-fractal `metal/main.swift` +
     fallback note at the |c| < 64·eps boundary) is still worth doing.
 - [ ] Interaction sanity: manual — zoom past the wall in Deep, pan, verify
     the structure stays pinned and the hint/notice appear correctly.
+    (First GUI attempt 2026-12-07 hit the renderer parse bug below.)
+- [x] **Renderer bug found via first GUI run (fixed 2026-12-08)**: the CLI's
+    `fpxFromDecimal` trapped (SIGTRAP) on plain decimals with >51 fractional
+    digits — `divRound` sizes its quotient by the pre-division bit length,
+    leaving high zero words that overran the 8-uint limb packing. Every test
+    so far used short strings or exponent form. Fix: trim high zero words
+    before packing + selftest regression cases (renderer repo); the GUI's
+    `engine_test` now covers the exact long-decimal strings `DecVal`
+    produces. Previously-working inputs render byte-identically (the trim
+    only removes padding zeros).
 
 ### Phase 5 — Polish (optional)
 
