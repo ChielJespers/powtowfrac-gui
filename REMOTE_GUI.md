@@ -55,14 +55,27 @@ log in physically); deep renders are slow anyway (see DEEP_INTEGRATION.md —
 the exact fpx fallback costs ~40×), so interactive deep zooming over VNC is
 bounded by render time, not by the remote-desktop transport.
 
-## Option B — Web explorer over an SSH tunnel (permanent SSH-native candidate)
+## Option B — Web explorer over an SSH tunnel (BUILT — `web/explorer.py`)
 
-A small HTTP server on the Mac serving a JS UI (center RE/IM, epsilon,
-max-iter, precision dropdown, drag-zoom, pan); each render request invokes
-the same headless CLI (reuse the spawn/PTFR logic from `engine_metal.cpp`);
-responses are PNG (PTFR→PNG is ~40 lines of zlib/struct, or ImageIO/`sips`).
-Operator accesses it via `ssh -L 8080:localhost:8080` →
+A small stdlib-only HTTP server on the Mac serving a JS UI (center RE/IM,
+epsilon, max-iter, precision dropdown, click/wheel zoom, drag-pan); each
+render request invokes the same headless CLI; frames are returned as PNG
+(PTFR→PNG via zlib/struct — verified pixel-identical to the CLI's PTFR).
+Operator accesses it via `ssh -L 8080:127.0.0.1:8080 <mac>` →
 `http://localhost:8080`.
+
+Run it (no dependencies, Python 3.9+ from `/usr/bin/python3`):
+
+    cd ~/Projects/powtowfrac-gui/web
+    python3 explorer.py            # binds 127.0.0.1:8080
+
+Endpoints: `GET /` (UI), `POST /render` (single job slot, 409 when busy),
+`POST /cancel`, `POST /zoom` / `POST /pan` (exact-decimal view math with
+`decimal`, 400-digit precision — view strings pass through to the CLI
+untouched so Deep mode keeps every digit), `GET /status?jid=N`,
+`GET /frame?jid=N`. Status ticks live elapsed while a job runs and parses
+the CLI's progress lines when it emits them. Env overrides:
+`PTF_METAL_BIN`, `PTF_WEB_PORT`.
 
 - Pros: **no console-session dependency** (the CLI works in any SSH session —
   survives reboots with nobody logged in), robust HTTP transport, works from
@@ -70,6 +83,12 @@ Operator accesses it via `ssh -L 8080:localhost:8080` →
 - Cons: a parallel UX to keep in sync with the ImGui app (session state,
   precision wall/hints, deep-mode progress for 78s+ renders → async/polling).
 - Effort: small-to-medium (few hundred lines; no new runtime dependencies).
+- 2026-12-08: **built and deployed for the demo** (TightVNC could not speak
+  Apple's ARD auth types and the VNC-password checkbox needs GUI access on
+  the Mac, which the operator didn't have at the time). Verified end-to-end:
+  float32 path byte-identical to direct CLI, deep path both the fast case
+  (0.5s) and the 100%-handoff case (~82s at 512²@10000), cancel race fixed,
+  exact-decimal zoom/pan round-trips.
 
 ## Option C — Terminal image mode (add-on)
 
@@ -101,3 +120,10 @@ would only be justified if X11 were needed for many other tools too.
 - **B is the designated permanent solution** (operator: the non-demo options
   are "the more permanent solutions"): build when interactive remote use
   becomes a workflow rather than a demo. C is an optional add-on. D rejected.
+- **2026-12-08 — B built early** (`web/explorer.py`): the demo actually ran
+  through it, because TightVNC only speaks standard VNC auth types while
+  macOS offers Apple's ARD types by default, and enabling "VNC viewers may
+  control screen with password" needs GUI access the remote operator lacked.
+  A still works once the operator is back home (set the VNC password then,
+  or use RealVNC Viewer / macOS's own Screen Sharing client, which speak
+  ARD).
