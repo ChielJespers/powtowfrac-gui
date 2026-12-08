@@ -128,6 +128,39 @@ Renderer side (done, for reference): power-tower-fractal `metal/main.swift` +
     `engine_test` now covers the exact long-decimal strings `DecVal`
     produces. Previously-working inputs render byte-identically (the trim
     only removes padding zeros).
+- [x] **Renderer bug #2 — blocky deep frames (fixed 2026-12-08)**:
+    user-reported banding/blockiness in deep frames (eps < 1e-15, maxIter
+    10000). Root cause: the deep kernel's handoff fallback restarted the DF
+    orbit from `c_ref` with `Log c = orb[0..1] + dL` — but at deep eps the
+    per-pixel Log correction dL (~eps/|c_ref| ~ 1e-15) is below the df ulp
+    of L_ref (~2.5), and `c_ref + offset` is not df-representable, so both
+    per-pixel quantities vanished. The δ>0.25 guard fires at nearly the same
+    k for every pixel (δ growth is pixel-independent at leading order), so
+    nearly all handed-off pixels collapsed onto a couple of shared orbits →
+    paired rows/bands. Earlier truth checks missed it: they sampled only even
+    rows, and some verified views were completely flat.
+    Fix (renderer repo): handed-off pixels are marked with a per-pixel flag
+    and handled by a second kernel `fillColorPalettePerturbDeepFix`, which
+    iterates each pixel's own exact orbit in 256-bit fixed point from
+    `c_pixel = c_ref + offset` (same loop semantics as `refOrbitDeep`:
+    escape test Re(w·Log c) > 700 checked before the w update, bounded →
+    maxIter → shade 255). Verified: all-pixel mpmath exactness at
+    maxIter 10000 on both user deep views (eps 1.31e-16 and 9.15e-17):
+    0 mismatches; A/B byte-identity vs the pre-fix binary on non-handoff
+    views (handoff views differ, as the fix intends); GUI `make test` green.
+    Verification-methodology note: always check against the *same* view the
+    render used — a stale hard-coded view in the truth script once masqueraded
+    as a fpx precision horizon at maxIter > 4000 (the truth scripts live in
+    the session temp dir `deepsMOKE/`; `checkview.py` there reads the live
+    `session.txt`).
+- [ ] **Deep fallback performance (follow-up, user decision)**: the exact fpx
+    fallback costs ~40× the old DF path (512² @ maxIter 10000: 78 s vs
+    1.9 s; ~100% of pixels hand off at eps ~1e-16, so the fallback is the
+    whole render). A 4000² @ 10000 deep frame extrapolates to ~80 min.
+    Options if that becomes painful: fpx kernel optimization (64-bit limbs,
+    ILP/occupancy), tiled/progressive deep rendering with cancel, or a
+    documented draft mode. Correctness was the mandate — the fix restores
+    mpmath exactness at any cost; speed is a separate project.
 
 ### Phase 5 — Polish (optional)
 
